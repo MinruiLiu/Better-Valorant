@@ -1,0 +1,12 @@
+{
+  "map": "Abyss",
+  "agent": "Sova",
+  "ability": "Recon Bolt",
+  "title": "Mid Deep Scan",
+  "instructions": [
+    "Align with mid box corner",
+    "Aim crosshair at antenna tip",
+    "Charge shot ~2 bars and release"
+  ],
+  "image": "/assets/abyss/sova/recon-mid.svg"
+}
