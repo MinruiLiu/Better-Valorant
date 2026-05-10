@@ -222,7 +222,9 @@ function setupIpc() {
   })
 
   ipcMain.handle('valorant-client:get-map', async () => getMapFromValorantClient())
-  ipcMain.handle('valorant-client:get-agent', async () => getAgentFromValorantClient())
+  ipcMain.handle('valorant-client:get-agent', async (_evt, opts?: { verbose?: boolean }) =>
+    getAgentFromValorantClient(opts),
+  )
 }
 
 app.whenReady().then(() => {

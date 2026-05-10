@@ -64,13 +64,14 @@ const electronAPI = {
       ipcRenderer.removeListener('map-selection:update', listener)
     }
   },
-  getValorantClientAgent: (): Promise<{
+  getValorantClientAgent: (opts?: { verbose?: boolean }): Promise<{
     agentId: string | null
     characterUuid: string | null
-    source: 'presence' | 'pregame' | 'none'
+    source: 'websocket' | 'presence' | 'party' | 'pregame' | 'coregame' | 'none'
     detail?: string
+    debug?: string
   }> => {
-    return ipcRenderer.invoke('valorant-client:get-agent')
+    return ipcRenderer.invoke('valorant-client:get-agent', opts ?? {})
   },
   getValorantClientMap: (): Promise<{
     mapId: string | null

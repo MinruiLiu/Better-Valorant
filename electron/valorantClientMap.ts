@@ -2,7 +2,8 @@
  * Read current map from the running Valorant client's local API (lockfile + chat presences,
  * then pregame match if needed). More reliable than screen OCR.
  */
-import { basicAuthHeader, httpsGetLocal, readRiotLockfile } from './riotLocal'
+import { basicAuthHeader, httpsGetLocal, httpsGetUrl, readRiotLockfile } from './riotLocal'
+import { resolveValorantGlzHostname } from './riotGlz'
 
 /** `/Game/Maps/{Folder}/...` folder name → lineup map id */
 const MAP_FOLDER_TO_LINEUP_ID: Record<string, string> = {
@@ -17,6 +18,7 @@ const MAP_FOLDER_TO_LINEUP_ID: Record<string, string> = {
   Jam: 'Lotus',
   Juliett: 'Sunset',
   Infinity: 'Abyss',
+  Rook: 'Corrode',
 }
 
 /** When pregame returns MapID as UUID (valorant-api.com) */
@@ -32,6 +34,12 @@ const MAP_UUID_TO_LINEUP_ID: Record<string, string> = {
   'd960549e-485c-e861-8d71-aa9d1aed12a2': 'Split',
   '92584fbe-486a-b1b2-9faa-39b0f486b498': 'Sunset',
   '224b0a95-48b9-f703-1bd8-67aca101a61f': 'Abyss',
+  '1c18ab1f-420d-0d8b-71d0-77ad3c439115': 'Corrode',
+  '690b3ed2-4dff-945b-8223-6da834e30d24': 'District',
+  '12452a9d-48c3-0b02-e7eb-0381c3520404': 'Kasbah',
+  '2c09d728-42d5-30d8-43dc-96a05cc7ee9d': 'Drift',
+  'd6336a5a-428f-c591-98db-c8a291159134': 'Glitch',
+  'de28aa9b-4cbe-1003-320e-6cb3ec309557': 'Piazza',
 }
 
 const MAP_ASSET_RE = /\/Game\/Maps\/[^/\s"']+\/[^/\s"']+/
@@ -39,8 +47,22 @@ const MAP_ASSET_RE = /\/Game\/Maps\/[^/\s"']+\/[^/\s"']+/
 const CLIENT_PLATFORM =
   'ew0KCSJwbGF0Zm9ybVR5cGUiOiAiUEMiLA0KCSJwbGF0Zm9ybU9TIjogIldpbmRvd3MiLA0KCSJwbGF0Zm9ybU9TVmVyc2lvbiI6ICIxMC4wLjE5MDQyLjEuMjU2LjY0Yml0IiwNCgkicGxhdGZvcm1DaGlwc2V0IjogIlVua25vd24iDQp9'
 
+/** TDM maps live under `/Game/Maps/HURM/...` (first path segment is not unique). */
+const HURM_SUBFOLDER_TO_LINEUP_ID: Record<string, string> = {
+  HURM_Alley: 'District',
+  HURM_Bowl: 'Kasbah',
+  HURM_Helix: 'Drift',
+  HURM_HighTide: 'Glitch',
+  HURM_Yard: 'Piazza',
+}
+
 function lineupMapIdFromAssetPath(mapPath: string | undefined | null): string | null {
   if (!mapPath || typeof mapPath !== 'string') return null
+  const hurm = /\/Game\/Maps\/HURM\/([^/]+)\//.exec(mapPath)
+  const hurmKey = hurm?.[1]
+  if (hurmKey && HURM_SUBFOLDER_TO_LINEUP_ID[hurmKey]) {
+    return HURM_SUBFOLDER_TO_LINEUP_ID[hurmKey]
+  }
   const m = /\/Game\/Maps\/([^/]+)\//.exec(mapPath)
   const folder = m?.[1]
   if (!folder) return null
@@ -90,7 +112,7 @@ function findAnyMapAssetPath(obj: unknown, depth = 0): string | null {
 }
 
 function isRangeOrPractice(assetPath: string): boolean {
-  return /Poveglia|\/Range|NPEV2|Shooting|Skirmish|HURM_|Duel/i.test(assetPath)
+  return /Poveglia|\/Range|NPEV2|Shooting|Skirmish|\/Duel\/|Duel_1|Duel_2|Duel_3/i.test(assetPath)
 }
 
 function parsePrivatePresence(privateB64: string): string | null {
@@ -113,6 +135,7 @@ export type ValorantClientMapResult = {
 }
 
 async function tryPregameMatchMap(
+  glzHost: string | null,
   port: string,
   basicAuth: string,
   puuid: string,
@@ -160,7 +183,9 @@ async function tryPregameMatchMap(
   }
 
   const playerPath = `/pregame/v1/players/${encodeURIComponent(puuid)}`
-  const plRes = await httpsGetLocal(port, playerPath, apiHeaders)
+  const plRes = glzHost
+    ? await httpsGetUrl(`https://${glzHost}${playerPath}`, apiHeaders)
+    : await httpsGetLocal(port, playerPath, apiHeaders)
   if (plRes.status !== 200) return null
 
   let matchId: string | undefined
@@ -173,7 +198,9 @@ async function tryPregameMatchMap(
   if (!matchId) return null
 
   const matchPath = `/pregame/v1/matches/${encodeURIComponent(matchId)}`
-  const mRes = await httpsGetLocal(port, matchPath, apiHeaders)
+  const mRes = glzHost
+    ? await httpsGetUrl(`https://${glzHost}${matchPath}`, apiHeaders)
+    : await httpsGetLocal(port, matchPath, apiHeaders)
   if (mRes.status !== 200) return null
 
   let mapRaw: string | undefined
@@ -203,6 +230,8 @@ export async function getMapFromValorantClient(): Promise<ValorantClientMapResul
   const auth = basicAuthHeader(lock.password)
 
   let puuid: string
+  let sessionPid: string | undefined
+  let sessionRegion: string | undefined
   try {
     const sessionRes = await httpsGetLocal(lock.port, '/chat/v1/session', { Authorization: auth })
     if (sessionRes.status !== 200) {
@@ -213,11 +242,13 @@ export async function getMapFromValorantClient(): Promise<ValorantClientMapResul
         detail: `session_http_${sessionRes.status}`,
       }
     }
-    const session = JSON.parse(sessionRes.body) as { puuid?: string }
+    const session = JSON.parse(sessionRes.body) as { puuid?: string; pid?: string; region?: string }
     if (!session.puuid) {
       return { mapId: null, assetPath: null, source: 'none', detail: 'no_puuid' }
     }
     puuid = session.puuid
+    sessionPid = session.pid
+    sessionRegion = session.region
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     return { mapId: null, assetPath: null, source: 'none', detail: `session_err:${msg}` }
@@ -234,7 +265,7 @@ export async function getMapFromValorantClient(): Promise<ValorantClientMapResul
       }
     }
     const presences = JSON.parse(presRes.body) as {
-      presences?: Array<{ puuid?: string; private?: string }>
+      presences?: Array<{ puuid?: string; private?: string; region?: string }>
     }
     const list = presences.presences ?? []
 
@@ -252,6 +283,11 @@ export async function getMapFromValorantClient(): Promise<ValorantClientMapResul
     }
 
     const selfRow = list.find((p) => p.puuid === puuid)
+    const glzHost = resolveValorantGlzHostname({
+      presenceRegion: selfRow?.region,
+      sessionRegion,
+      sessionPid,
+    })
     const selfResult = consider(selfRow?.private)
     if (selfResult?.assetPath) {
       return selfResult
@@ -263,7 +299,7 @@ export async function getMapFromValorantClient(): Promise<ValorantClientMapResul
       if (r?.assetPath) return r
     }
 
-    const pregame = await tryPregameMatchMap(lock.port, auth, puuid)
+    const pregame = await tryPregameMatchMap(glzHost, lock.port, auth, puuid)
     if (pregame?.mapId || pregame?.assetPath) {
       return pregame
     }

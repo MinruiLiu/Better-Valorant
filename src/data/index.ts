@@ -1,4 +1,5 @@
 import type { Lineup } from '@/types/lineup'
+import { VALORANT_MAP_DISPLAY_NAMES } from '@/data/valorantMaps'
 
 const rawModules = import.meta.glob<{ default: Lineup }>('./lineups/*.json', {
   eager: true,
@@ -11,7 +12,7 @@ export function uniqueSorted(values: string[]): string[] {
 }
 
 export function getMaps(): string[] {
-  return uniqueSorted(lineups.map((l) => l.map))
+  return uniqueSorted([...VALORANT_MAP_DISPLAY_NAMES, ...lineups.map((l) => l.map)])
 }
 
 export function getAgentsForMap(map: string): string[] {

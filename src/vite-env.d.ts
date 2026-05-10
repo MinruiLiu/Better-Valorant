@@ -23,11 +23,12 @@ declare global {
       broadcastMapSelection: (mapName: string | null) => void
       getSelectedMapName: () => Promise<string | null>
       onMapSelectionUpdate: (callback: (mapName: string | null) => void) => () => void
-      getValorantClientAgent: () => Promise<{
+      getValorantClientAgent: (opts?: { verbose?: boolean }) => Promise<{
         agentId: string | null
         characterUuid: string | null
-        source: 'presence' | 'pregame' | 'none'
+        source: 'websocket' | 'presence' | 'party' | 'pregame' | 'coregame' | 'none'
         detail?: string
+        debug?: string
       }>
       getValorantClientMap: () => Promise<{
         mapId: string | null
