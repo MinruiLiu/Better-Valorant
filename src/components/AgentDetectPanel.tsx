@@ -83,7 +83,7 @@ export function AgentDetectPanel({
           setError(null)
           return
         }
-        setError('请先选择或同步地图，才能把特工写入当前 lineup（仍可查看下方客户端详情）。')
+        setError('请先选择或同步地图，才能把特工应用到设置面板（仍可查看下方客户端详情）。')
         return
       }
 
@@ -102,7 +102,9 @@ export function AgentDetectPanel({
       setLastDetected(agentId)
 
       if (!knownAgentsRef.current.includes(agentId)) {
-        setError(`客户端返回「${agentId}」，但当前地图的资料库无该特工 lineup。`)
+        setError(
+          `客户端返回「${agentId}」，但与 valorant-api 可玩特工名列表不一致或列表尚未加载完成。`,
+        )
         return
       }
 

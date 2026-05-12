@@ -1,10 +1,15 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, protocol, screen } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { getAgentFromValorantClient } from './valorantClientAgent'
+import { applyHotkeyBindings, loadHotkeyBindings, saveHotkeyBindings } from './hotkeys'
 import { getMapFromValorantClient } from './valorantClientMap'
+import { DEFAULT_HOTKEY_BINDINGS, mergeHotkeyBindings, type HotkeyBindings } from '../src/lib/globalHotkeys'
+import type { OverlayLineupsSnapshot } from '../src/types/overlayLineups'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -18,17 +23,14 @@ let overlayOpacity = 0.92
 /** Default ON: fullscreen overlay should not steal clicks from the game / other apps. */
 let overlayIgnoreMouse = true
 
-/** Latest map chosen on dashboard (for overlay label). */
+/** Latest map chosen on dashboard (for overlay). */
 let lastSelectedMapName: string | null = null
 
-export type LineupPayload = {
-  map: string
-  agent: string
-  ability: string
-  title: string
-  instructions: string[]
-  image: string
-}
+/** Latest overlay agent (for overlay window). */
+let lastOverlayAgentName: string | null = null
+
+/** Last synced lineup snapshot from main dashboard (JSON-serializable). */
+let lastOverlayLineupsSnapshot: OverlayLineupsSnapshot | null = null
 
 function fileUrlWithHash(filePath: string, route: string): string {
   const url = pathToFileURL(filePath)
@@ -157,30 +159,58 @@ function broadcastPassthroughSync() {
   overlayWindow?.webContents.send('overlay:passthrough-sync', locked)
 }
 
-function registerGlobalShortcuts() {
-  const ok = globalShortcut.register('F2', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return
-    if (overlayWindow.isVisible()) {
-      overlayWindow.hide()
-    } else {
-      overlayWindow.show()
-      applyOverlayMousePassthrough()
-      raiseOverlayWindow()
-      setImmediate(() => raiseOverlayWindow())
-    }
-  })
-  if (!ok) {
-    console.warn('[Better Valorant] F2 hotkey could not be registered')
-  }
+/** 当前全局快捷键（与 `userData/app-hotkeys.json` 同步） */
+let currentHotkeys: HotkeyBindings = { ...DEFAULT_HOTKEY_BINDINGS }
 
-  const okF3 = globalShortcut.register('F3', () => {
-    overlayIgnoreMouse = !overlayIgnoreMouse
+function handleOverlayToggleHotkey() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return
+  if (overlayWindow.isVisible()) {
+    overlayWindow.hide()
+  } else {
+    overlayWindow.show()
     applyOverlayMousePassthrough()
-    broadcastPassthroughSync()
-  })
-  if (!okF3) {
-    console.warn('[Better Valorant] F3 hotkey could not be registered')
+    raiseOverlayWindow()
+    setImmediate(() => raiseOverlayWindow())
   }
+}
+
+function handlePassthroughToggleHotkey() {
+  overlayIgnoreMouse = !overlayIgnoreMouse
+  applyOverlayMousePassthrough()
+  broadcastPassthroughSync()
+}
+
+const LINEUP_AIM_SCHEME = 'lineup-aim'
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+
+/** 开发：仓库 `public/assets/uploads`（Vite 可直接访问）；打包：`userData/assets/uploads` */
+function lineupAimUploadDir(): string {
+  if (app.isPackaged) {
+    return path.join(app.getPath('userData'), 'assets', 'uploads')
+  }
+  return path.resolve(__dirname, '..', 'public', 'assets', 'uploads')
+}
+
+function lineupAimDisplayUrl(fileName: string): string {
+  if (!app.isPackaged) {
+    const base = devServerUrl.replace(/\/$/, '')
+    return `${base}/assets/uploads/${encodeURIComponent(fileName)}`
+  }
+  return `${LINEUP_AIM_SCHEME}://local/${encodeURIComponent(fileName)}`
+}
+
+function isSafeAimFileName(name: string): boolean {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|jpeg|webp|gif)$/i.test(name) &&
+    !name.includes('..')
+  )
 }
 
 function setupIpc() {
@@ -199,9 +229,16 @@ function setupIpc() {
     overlayWindow?.setOpacity(overlayOpacity)
   })
 
-  ipcMain.on('lineup:broadcast', (_event, lineup: LineupPayload) => {
+  ipcMain.on('agent-selection:broadcast', (_event, agentName: string | null) => {
+    lastOverlayAgentName = agentName
     if (!overlayWindow || overlayWindow.isDestroyed()) return
-    overlayWindow.webContents.send('lineup:update', lineup)
+    overlayWindow.webContents.send('agent-selection:update', agentName)
+  })
+
+  ipcMain.on('overlay-lineups:sync', (_event, payload: unknown) => {
+    lastOverlayLineupsSnapshot = payload as OverlayLineupsSnapshot | null
+    if (!overlayWindow || overlayWindow.isDestroyed()) return
+    overlayWindow.webContents.send('overlay-lineups:update', lastOverlayLineupsSnapshot)
   })
 
   ipcMain.on('map-selection:broadcast', (_event, mapName: string | null) => {
@@ -211,6 +248,10 @@ function setupIpc() {
   })
 
   ipcMain.handle('overlay:get-selected-map', () => lastSelectedMapName)
+
+  ipcMain.handle('overlay:get-selected-agent', () => lastOverlayAgentName)
+
+  ipcMain.handle('overlay:get-lineups-snapshot', () => lastOverlayLineupsSnapshot)
 
   ipcMain.handle('overlay:get-settings', () => ({
     opacity: overlayOpacity,
@@ -225,13 +266,122 @@ function setupIpc() {
   ipcMain.handle('valorant-client:get-agent', async (_evt, opts?: { verbose?: boolean }) =>
     getAgentFromValorantClient(opts),
   )
+
+  ipcMain.handle(
+    'lineup-aim:save',
+    async (_evt, payload: { data: ArrayBuffer; mime: string }): Promise<{ fileName: string; fileUrl: string }> => {
+      const dir = lineupAimUploadDir()
+      await fs.mkdir(dir, { recursive: true })
+      const ext = MIME_TO_EXT[payload.mime] ?? '.png'
+      const fileName = `${randomUUID()}${ext}`
+      const abs = path.join(dir, fileName)
+      await fs.writeFile(abs, Buffer.from(payload.data))
+      return { fileName, fileUrl: lineupAimDisplayUrl(fileName) }
+    },
+  )
+
+  ipcMain.handle('lineup-aim:resolve', async (_evt, fileName: string): Promise<string | null> => {
+    if (!isSafeAimFileName(fileName)) return null
+    const abs = path.join(lineupAimUploadDir(), fileName)
+    try {
+      await fs.access(abs)
+      return lineupAimDisplayUrl(fileName)
+    } catch {
+      return null
+    }
+  })
+
+  ipcMain.handle('hotkeys:get', () => ({ ...currentHotkeys }))
+
+  ipcMain.handle('hotkeys:suspend-for-capture', () => {
+    globalShortcut.unregisterAll()
+    return { ok: true as const }
+  })
+
+  ipcMain.handle('hotkeys:resume-after-capture', () => {
+    const res = applyHotkeyBindings(currentHotkeys, {
+      onOverlayToggle: handleOverlayToggleHotkey,
+      onPassthroughToggle: handlePassthroughToggleHotkey,
+    })
+    if (!res.ok) {
+      console.warn('[Better Valorant] hotkeys:resume-after-capture failed:', res.error)
+    }
+    return { ok: true as const }
+  })
+
+  ipcMain.handle('hotkeys:set', async (_evt, next: unknown) => {
+    const prev = { ...currentHotkeys }
+    const merged = mergeHotkeyBindings(next)
+    const res = applyHotkeyBindings(merged, {
+      onOverlayToggle: handleOverlayToggleHotkey,
+      onPassthroughToggle: handlePassthroughToggleHotkey,
+    })
+    if (!res.ok) {
+      applyHotkeyBindings(prev, {
+        onOverlayToggle: handleOverlayToggleHotkey,
+        onPassthroughToggle: handlePassthroughToggleHotkey,
+      })
+      return res
+    }
+    currentHotkeys = merged
+    await saveHotkeyBindings(merged)
+    return { ok: true as const }
+  })
+
+  ipcMain.handle('lineup-aim:delete', async (_evt, fileName: string): Promise<boolean> => {
+    if (!isSafeAimFileName(fileName)) return false
+    const abs = path.join(lineupAimUploadDir(), fileName)
+    try {
+      await fs.unlink(abs)
+      return true
+    } catch {
+      return false
+    }
+  })
 }
 
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: LINEUP_AIM_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+])
+
 app.whenReady().then(() => {
+  protocol.registerFileProtocol(LINEUP_AIM_SCHEME, (request, callback) => {
+    try {
+      const u = new URL(request.url)
+      const name = path.basename(decodeURIComponent(u.pathname.replace(/^\//, '')))
+      if (!isSafeAimFileName(name)) {
+        callback({ error: -2 })
+        return
+      }
+      const abs = path.join(lineupAimUploadDir(), name)
+      callback({ path: abs })
+    } catch {
+      callback({ error: -2 })
+    }
+  })
+
   setupIpc()
   createMainWindow()
   createOverlayWindow()
-  registerGlobalShortcuts()
+
+  void (async () => {
+    const loaded = await loadHotkeyBindings()
+    currentHotkeys = loaded
+    const hotkeyHandlers = {
+      onOverlayToggle: handleOverlayToggleHotkey,
+      onPassthroughToggle: handlePassthroughToggleHotkey,
+    }
+    let res = applyHotkeyBindings(currentHotkeys, hotkeyHandlers)
+    if (!res.ok) {
+      console.warn('[Better Valorant]', res.error, '— 回退默认 F2 / F3')
+      currentHotkeys = { ...DEFAULT_HOTKEY_BINDINGS }
+      res = applyHotkeyBindings(currentHotkeys, hotkeyHandlers)
+      if (!res.ok) console.warn('[Better Valorant] 默认快捷键仍注册失败:', res.error)
+    }
+  })()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

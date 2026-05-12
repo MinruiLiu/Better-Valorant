@@ -1,22 +1,19 @@
 /// <reference types="vite/client" />
 
-export type LineupPayload = {
-  map: string
-  agent: string
-  ability: string
-  title: string
-  instructions: string[]
-  image: string
-}
-
 declare global {
   interface Window {
     electronAPI?: {
       platform: string
       setIgnoreMouseEvents: (ignore: boolean) => void
       setOverlayOpacity: (opacity: number) => void
-      broadcastLineup: (lineup: LineupPayload) => void
-      onLineupUpdate: (callback: (lineup: LineupPayload) => void) => () => void
+      broadcastAgentSelection: (agentName: string | null) => void
+      broadcastOverlayLineups: (payload: import('@/types/overlayLineups').OverlayLineupsSnapshot | null) => void
+      getOverlayLineupsSnapshot: () => Promise<import('@/types/overlayLineups').OverlayLineupsSnapshot | null>
+      onOverlayLineupsUpdate: (
+        callback: (payload: import('@/types/overlayLineups').OverlayLineupsSnapshot | null) => void,
+      ) => () => void
+      getSelectedAgentName: () => Promise<string | null>
+      onAgentSelectionUpdate: (callback: (agentName: string | null) => void) => () => void
       getOverlaySettings: () => Promise<{ opacity: number; ignoreMouse: boolean }>
       isOverlayWindow: () => Promise<boolean>
       onPassthroughSync: (callback: (ignoreMouse: boolean) => void) => () => void
@@ -36,6 +33,15 @@ declare global {
         source: 'presence' | 'pregame' | 'none'
         detail?: string
       }>
+      saveLineupAimImage: (payload: { data: ArrayBuffer; mime: string }) => Promise<{ fileName: string; fileUrl: string }>
+      resolveLineupAimImage: (fileName: string) => Promise<string | null>
+      deleteLineupAimImage: (fileName: string) => Promise<boolean>
+      getGlobalHotkeys: () => Promise<import('@/lib/globalHotkeys').HotkeyBindings>
+      suspendHotkeysForCapture: () => Promise<{ ok: true }>
+      resumeHotkeysAfterCapture: () => Promise<{ ok: true }>
+      setGlobalHotkeys: (
+        bindings: import('@/lib/globalHotkeys').HotkeyBindings,
+      ) => Promise<{ ok: true } | { ok: false; error: string }>
     }
   }
 }

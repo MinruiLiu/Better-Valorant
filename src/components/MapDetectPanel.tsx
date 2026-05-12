@@ -86,7 +86,7 @@ export function MapDetectPanel({
       setLastDetected(mapId)
       setError(null)
       if (!knownMapsRef.current.includes(mapId)) {
-        setError(`客户端返回「${mapId}」，但资料库无该地图 lineup。`)
+        setError(`客户端返回「${mapId}」，但应用内地图列表不包含该名称。`)
         return
       }
       if (mapId !== currentMapRef.current) {

@@ -7,3 +7,7 @@ release
 *.log
 .env
 .env.*
+
+# User-uploaded lineup aim images (dev: public/assets/uploads)
+public/assets/uploads/*
+!public/assets/uploads/.gitkeep

@@ -1,13 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-export type LineupPayload = {
-  map: string
-  agent: string
-  ability: string
-  title: string
-  instructions: string[]
-  image: string
-}
+import type { HotkeyBindings } from '../src/lib/globalHotkeys'
+import type { OverlayLineupsSnapshot } from '../src/types/overlayLineups'
 
 export type OverlaySettings = {
   opacity: number
@@ -22,16 +16,31 @@ const electronAPI = {
   setOverlayOpacity: (opacity: number) => {
     ipcRenderer.send('overlay:set-opacity', opacity)
   },
-  broadcastLineup: (lineup: LineupPayload) => {
-    ipcRenderer.send('lineup:broadcast', lineup)
+  broadcastAgentSelection: (agentName: string | null) => {
+    ipcRenderer.send('agent-selection:broadcast', agentName)
   },
-  onLineupUpdate: (callback: (lineup: LineupPayload) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, lineup: LineupPayload) => {
-      callback(lineup)
+  broadcastOverlayLineups: (payload: OverlayLineupsSnapshot | null) => {
+    ipcRenderer.send('overlay-lineups:sync', payload)
+  },
+  getOverlayLineupsSnapshot: (): Promise<OverlayLineupsSnapshot | null> =>
+    ipcRenderer.invoke('overlay:get-lineups-snapshot'),
+  onOverlayLineupsUpdate: (callback: (payload: OverlayLineupsSnapshot | null) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: OverlayLineupsSnapshot | null) => {
+      callback(payload)
     }
-    ipcRenderer.on('lineup:update', listener)
+    ipcRenderer.on('overlay-lineups:update', listener)
     return () => {
-      ipcRenderer.removeListener('lineup:update', listener)
+      ipcRenderer.removeListener('overlay-lineups:update', listener)
+    }
+  },
+  getSelectedAgentName: (): Promise<string | null> => ipcRenderer.invoke('overlay:get-selected-agent'),
+  onAgentSelectionUpdate: (callback: (agentName: string | null) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, agentName: string | null) => {
+      callback(agentName)
+    }
+    ipcRenderer.on('agent-selection:update', listener)
+    return () => {
+      ipcRenderer.removeListener('agent-selection:update', listener)
     }
   },
   getOverlaySettings: (): Promise<OverlaySettings> => {
@@ -81,6 +90,20 @@ const electronAPI = {
   }> => {
     return ipcRenderer.invoke('valorant-client:get-map')
   },
+  saveLineupAimImage: (payload: { data: ArrayBuffer; mime: string }) => {
+    return ipcRenderer.invoke('lineup-aim:save', payload) as Promise<{ fileName: string; fileUrl: string }>
+  },
+  resolveLineupAimImage: (fileName: string) => {
+    return ipcRenderer.invoke('lineup-aim:resolve', fileName) as Promise<string | null>
+  },
+  deleteLineupAimImage: (fileName: string) => {
+    return ipcRenderer.invoke('lineup-aim:delete', fileName) as Promise<boolean>
+  },
+  getGlobalHotkeys: (): Promise<HotkeyBindings> => ipcRenderer.invoke('hotkeys:get'),
+  suspendHotkeysForCapture: (): Promise<{ ok: true }> => ipcRenderer.invoke('hotkeys:suspend-for-capture'),
+  resumeHotkeysAfterCapture: (): Promise<{ ok: true }> => ipcRenderer.invoke('hotkeys:resume-after-capture'),
+  setGlobalHotkeys: (bindings: HotkeyBindings) =>
+    ipcRenderer.invoke('hotkeys:set', bindings) as Promise<{ ok: true } | { ok: false; error: string }>,
 }
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI)

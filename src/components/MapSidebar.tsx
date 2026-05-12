@@ -2,11 +2,19 @@ type MapSidebarProps = {
   maps: string[]
   selectedMap: string | null
   onSelectMap: (map: string | null) => void
+  className?: string
 }
 
-export function MapSidebar({ maps, selectedMap, onSelectMap }: MapSidebarProps) {
+export function MapSidebar({ maps, selectedMap, onSelectMap, className }: MapSidebarProps) {
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-valorant-border bg-valorant-panel/90 shadow-panel">
+    <aside
+      className={[
+        'flex min-h-0 min-w-0 flex-1 flex-col border-r border-valorant-border bg-valorant-panel/90 shadow-panel',
+        className ?? '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
       <div className="border-b border-valorant-border px-4 py-4">
         <p className="text-xs uppercase tracking-[0.25em] text-valorant-muted">Maps</p>
         <p className="mt-1 text-lg font-semibold text-white">Select map</p>
